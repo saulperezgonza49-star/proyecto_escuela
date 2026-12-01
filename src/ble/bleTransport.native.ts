@@ -1,3 +1,4 @@
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { PermissionsAndroid, Platform } from 'react-native';
 import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
 
@@ -143,6 +144,12 @@ class BleTransport implements FanTransport {
 let instance: BleTransport | null = null;
 
 export function getBleTransport(): FanTransport | null {
-  instance ??= new BleTransport();
-  return instance;
+  // Expo Go no incluye el módulo nativo de Bluetooth: ahí la app funciona solo en modo demo.
+  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return null;
+  try {
+    instance ??= new BleTransport();
+    return instance;
+  } catch {
+    return null;
+  }
 }

@@ -1,18 +1,20 @@
 /*
  * Venti marg — firmware del ESP32
- * Ventilador inteligente: sensor de temperatura, motor por PWM, tira LED y Bluetooth (BLE).
+ * Ventilador inteligente: sensor de temperatura, motor, luz y Bluetooth (BLE).
  *
- * El protocolo debe coincidir con la app: src/ble/protocol.ts
+ * TODO lo que cambia según el hardware está en config.h:
+ *   Versión A (desde cero)        -> MOTOR_PWM + LUZ_WS2812 / LUZ_RGB
+ *   Versión B (adaptar ventilador) -> MOTOR_CONTROL_RF / MOTOR_CONTROL_IR + LUZ_CONTROL_REMOTO
+ * Guía de armado: firmware/README.md
  *
- * Placa: "ESP32 Dev Module" (Arduino IDE, núcleo esp32 de Espressif 3.x)
- * Librerías (Gestor de librerías):
- *   - "DHT sensor library" de Adafruit (+ "Adafruit Unified Sensor")   si usas DHT11
- *   - "Adafruit NeoPixel"                                               si la tira es WS2812
+ * El protocolo Bluetooth debe coincidir con la app: src/ble/protocol.ts
  *
- * Conexiones por defecto (cámbialas abajo):
- *   DHT11 datos  -> GPIO 4        (o LM35 salida -> GPIO 34)
- *   Motor (PWM)  -> GPIO 25  -> MOSFET / driver (L298N, IRLZ44N…). ¡Nunca el motor directo al ESP32!
- *   WS2812 datos -> GPIO 27       (o tira RGB común: R=GPIO 16, G=GPIO 17, B=GPIO 18 vía MOSFETs)
+ * Placa: "ESP32 Dev Module" (Arduino IDE, núcleo esp32 de Espressif)
+ * Librerías (Gestor de librerías), según lo que elijas en config.h:
+ *   DHT22/DHT11      -> "DHT sensor library" de Adafruit (+ "Adafruit Unified Sensor")
+ *   LUZ_WS2812       -> "Adafruit NeoPixel"
+ *   MOTOR_CONTROL_RF -> "rc-switch" de sui77
+ *   MOTOR_CONTROL_IR -> "IRremoteESP8266" de crankyoldgit
  */
 
 #include <BLEDevice.h>
@@ -21,29 +23,42 @@
 #include <BLE2902.h>
 #include <Preferences.h>
 
-// ---------- Configuración de hardware ----------
-#define SENSOR_DHT11      // comenta esta línea y descomenta la siguiente si usas LM35
-// #define SENSOR_LM35
-#define LED_WS2812        // comenta esta línea y descomenta la siguiente si tu tira es RGB común (4 pines)
-// #define LED_RGB_ANALOG
+#include "config.h"
+#include "estado.h"
 
-const int PIN_SENSOR = 4;     // DHT11 (para LM35 usa 34)
-const int PIN_MOTOR  = 25;
-const int PIN_LED    = 27;    // WS2812
-const int PIN_R = 16, PIN_G = 17, PIN_B = 18;  // RGB común
-const int NUM_LEDS   = 30;
-
-// Ciclo de trabajo del motor (0-255) para velocidad 0..3 y turbo.
-const uint8_t DUTY[4] = {0, 110, 170, 220};
-const uint8_t DUTY_TURBO = 255;
-
-#ifdef SENSOR_DHT11
-  #include <DHT.h>
-  DHT dht(PIN_SENSOR, DHT11);
+// ---------- Validar la configuración ----------
+#if (defined(MOTOR_PWM) + defined(MOTOR_CONTROL_RF) + defined(MOTOR_CONTROL_IR)) != 1
+  #error "En config.h elige exactamente UN motor: MOTOR_PWM, MOTOR_CONTROL_RF o MOTOR_CONTROL_IR"
 #endif
-#ifdef LED_WS2812
-  #include <Adafruit_NeoPixel.h>
-  Adafruit_NeoPixel strip(NUM_LEDS, PIN_LED, NEO_GRB + NEO_KHZ800);
+#if (defined(LUZ_WS2812) + defined(LUZ_RGB) + defined(LUZ_CONTROL_REMOTO) + defined(LUZ_NINGUNA)) != 1
+  #error "En config.h elige exactamente UNA luz: LUZ_WS2812, LUZ_RGB, LUZ_CONTROL_REMOTO o LUZ_NINGUNA"
+#endif
+#if (defined(SENSOR_DHT22) + defined(SENSOR_DHT11) + defined(SENSOR_LM35)) != 1
+  #error "En config.h elige exactamente UN sensor: SENSOR_DHT22, SENSOR_DHT11 o SENSOR_LM35"
+#endif
+#if defined(LUZ_CONTROL_REMOTO) && defined(MOTOR_PWM)
+  #error "LUZ_CONTROL_REMOTO solo funciona con MOTOR_CONTROL_RF o MOTOR_CONTROL_IR"
+#endif
+
+// ---------- Estado global (declarado en estado.h) ----------
+FanState st;
+volatile bool dirty = true;
+
+// ---------- Módulos de hardware ----------
+#include "luz.h"
+#if defined(MOTOR_PWM)
+  #include "motor_pwm.h"
+#else
+  #include "control_remoto.h"
+#endif
+
+#if defined(SENSOR_DHT22) || defined(SENSOR_DHT11)
+  #include <DHT.h>
+  #if defined(SENSOR_DHT22)
+    DHT dht(PIN_SENSOR, DHT22);
+  #else
+    DHT dht(PIN_SENSOR, DHT11);
+  #endif
 #endif
 
 // ---------- Protocolo BLE ----------
@@ -51,29 +66,11 @@ const uint8_t DUTY_TURBO = 255;
 #define CMD_UUID     "7a1e0002-5b6c-4d2e-9f3a-56454e544d47"
 #define STATE_UUID   "7a1e0003-5b6c-4d2e-9f3a-56454e544d47"
 
-// ---------- Estado ----------
-struct FanState {
-  float temp = NAN;
-  float hum = -1;
-  bool power = true;
-  bool autoMode = true;
-  uint8_t manualSpeed = 2;
-  uint8_t speed = 0;       // velocidad aplicada en este momento
-  uint32_t color = 0x2EC4FF;
-  bool led = true;
-  bool night = false;
-  bool turbo = false;
-  uint8_t autoMin = 26;
-  uint8_t autoMax = 32;
-} st;
-
 Preferences prefs;
 BLECharacteristic *stateChar = nullptr;
 bool clientConnected = false;
-volatile bool dirty = true;        // hay que notificar a la app
-String pendingCmd;                 // comando recibido, se procesa en loop()
+String pendingCmd;  // comando recibido por BLE, se procesa en loop()
 portMUX_TYPE cmdMux = portMUX_INITIALIZER_UNLOCKED;
-
 unsigned long lastRead = 0, lastNotify = 0;
 
 // ---------- Lógica ----------
@@ -84,29 +81,24 @@ uint8_t autoSpeed(float t) {
   return 1 + (uint8_t)((t - st.autoMin) / step);
 }
 
-void applyOutputs() {
-  uint8_t s = 0;
-  if (st.power) {
-    s = st.autoMode ? autoSpeed(st.temp) : st.manualSpeed;
-    if (st.night && s > 1) s = 1;
-    if (st.turbo) s = 3;
+uint8_t computeSpeed() {
+  if (!st.power) return 0;
+  uint8_t s = st.manualSpeed;
+  if (st.autoMode) {
+    // Histéresis de ±0.5 °C: evita que cambie de velocidad (o mande códigos al control)
+    // cada vez que la temperatura baila justo en un límite.
+    uint8_t lo = autoSpeed(st.temp - 0.5), hi = autoSpeed(st.temp + 0.5);
+    s = (st.speed >= lo && st.speed <= hi) ? st.speed : autoSpeed(st.temp);
   }
-  st.speed = s;
-  uint8_t duty = (st.power && st.turbo) ? DUTY_TURBO : DUTY[s];
-  ledcWrite(PIN_MOTOR, duty);
+  if (st.night && s > 1) s = 1;
+  if (st.turbo) s = 3;
+  return s;
+}
 
-  uint8_t r = (st.color >> 16) & 0xFF, g = (st.color >> 8) & 0xFF, b = st.color & 0xFF;
-  uint8_t bright = (!st.power || !st.led) ? 0 : (st.night ? 40 : 255);
-#ifdef LED_WS2812
-  strip.setBrightness(bright);
-  for (int i = 0; i < NUM_LEDS; i++) strip.setPixelColor(i, strip.Color(r, g, b));
-  strip.show();
-#endif
-#ifdef LED_RGB_ANALOG
-  ledcWrite(PIN_R, r * bright / 255);
-  ledcWrite(PIN_G, g * bright / 255);
-  ledcWrite(PIN_B, b * bright / 255);
-#endif
+void applyOutputs() {
+  st.speed = computeSpeed();
+  motorApply();
+  ledApply();
 }
 
 void saveSettings() {
@@ -125,6 +117,10 @@ void loadSettings() {
   st.led = prefs.getBool("led", true);
   st.autoMin = prefs.getUChar("amin", 26);
   st.autoMax = prefs.getUChar("amax", 32);
+#if !defined(MOTOR_PWM)
+  // Con control remoto el ventilador arranca apagado: así lo que cree el ESP32 coincide con la realidad.
+  st.power = false;
+#endif
 }
 
 void handleCommand(const String &cmd) {
@@ -164,23 +160,22 @@ void handleCommand(const String &cmd) {
 }
 
 String stateText() {
-  char buf[120];
+  char buf[128];
   char temp[8];
   if (isnan(st.temp)) strcpy(temp, "nan"); else dtostrf(st.temp, 0, 1, temp);
-  snprintf(buf, sizeof(buf), "t=%s;h=%d;p=%d;m=%c;s=%d;c=%06lX;l=%d;n=%d;x=%d;a=%d-%d",
+  snprintf(buf, sizeof(buf), "t=%s;h=%d;p=%d;m=%c;s=%d;c=%06lX;l=%d;n=%d;x=%d;a=%d-%d;f=%s",
            temp, (int)st.hum, st.power, st.autoMode ? 'A' : 'M', st.speed,
-           (unsigned long)st.color, st.led, st.night, st.turbo, st.autoMin, st.autoMax);
+           (unsigned long)st.color, st.led, st.night, st.turbo, st.autoMin, st.autoMax, FEATURES);
   return String(buf);
 }
 
 void readSensor() {
-#ifdef SENSOR_DHT11
+#if defined(SENSOR_DHT22) || defined(SENSOR_DHT11)
   float t = dht.readTemperature();
   float h = dht.readHumidity();
   if (!isnan(t)) st.temp = t;
   if (!isnan(h)) st.hum = h;
-#endif
-#ifdef SENSOR_LM35
+#elif defined(SENSOR_LM35)
   // LM35: 10 mV por °C. analogReadMilliVolts ya compensa la curva del ADC.
   uint32_t mv = 0;
   for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(PIN_SENSOR);
@@ -194,7 +189,6 @@ class ServerCB : public BLEServerCallbacks {
   void onConnect(BLEServer *) override { clientConnected = true; dirty = true; }
   void onDisconnect(BLEServer *) override {
     clientConnected = false;
-    delay(200);
     BLEDevice::startAdvertising();
   }
 };
@@ -214,19 +208,11 @@ void setup() {
   prefs.begin("ventimarg", false);
   loadSettings();
 
-  ledcAttach(PIN_MOTOR, 20000, 8);   // 20 kHz: el motor no zumba
-#ifdef LED_RGB_ANALOG
-  ledcAttach(PIN_R, 5000, 8);
-  ledcAttach(PIN_G, 5000, 8);
-  ledcAttach(PIN_B, 5000, 8);
-#endif
-#ifdef LED_WS2812
-  strip.begin();
-#endif
-#ifdef SENSOR_DHT11
+  motorBegin();
+  ledBegin();
+#if defined(SENSOR_DHT22) || defined(SENSOR_DHT11)
   dht.begin();
-#endif
-#ifdef SENSOR_LM35
+#elif defined(SENSOR_LM35)
   analogSetPinAttenuation(PIN_SENSOR, ADC_11db);
 #endif
 
@@ -251,7 +237,7 @@ void setup() {
 
   service->start();
   BLEAdvertising *adv = BLEDevice::getAdvertising();
-  adv->addServiceUUID(SERVICE_UUID);   // va en la respuesta de escaneo si no cabe en el anuncio
+  adv->addServiceUUID(SERVICE_UUID);  // va en la respuesta de escaneo si no cabe en el anuncio
   adv->setScanResponse(true);
   BLEDevice::startAdvertising();
 
@@ -271,8 +257,10 @@ void loop() {
     handleCommand(cmd);
   }
 
+  motorLoop();  // control remoto: envía la cola y escucha el control físico
+
   unsigned long now = millis();
-  if (now - lastRead >= 2000) {      // el DHT11 no da lecturas más rápido que cada ~1 s
+  if (now - lastRead >= 2500) {  // el DHT22 necesita ≥2 s entre lecturas
     lastRead = now;
     uint8_t before = st.speed;
     readSensor();
@@ -287,5 +275,5 @@ void loop() {
     lastNotify = now;
     dirty = false;
   }
-  delay(10);
+  delay(5);
 }

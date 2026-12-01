@@ -57,7 +57,21 @@ export default function ControlScreen() {
         )}
 
         <Card style={styles.hero}>
-          <FanVisual speed={off ? 0 : fan.speed} turbo={!off && fan.turbo} ledColor={!off && fan.led ? fan.color : null} />
+          <FanVisual
+            speed={off ? 0 : fan.speed}
+            turbo={!off && fan.turbo}
+            ledColor={
+              // Con tira LED propia la luz se apaga junto con el ventilador; la luz original
+              // de un ventilador adaptado (sin color) es independiente del motor.
+              !fan.features.light || !fan.led
+                ? null
+                : fan.features.color
+                  ? off
+                    ? null
+                    : fan.color
+                  : '#FFE7B0'
+            }
+          />
           <View style={styles.readings}>
             <View style={styles.reading}>
               <Text style={[styles.big, { color: tempColor }]}>{temp === null ? '--' : temp.toFixed(1)}°C</Text>
@@ -140,8 +154,18 @@ export default function ControlScreen() {
             </>
           )}
           <View style={styles.chips}>
-            <Chip label="🌙 Noche" active={fan.night} disabled={lost || off} onPress={() => send({ type: 'night', on: !fan.night })} />
-            <Chip label="⚡ Turbo" active={fan.turbo} disabled={lost || off} onPress={() => send({ type: 'turbo', on: !fan.turbo })} />
+            <Chip
+              label="🌙 Noche"
+              active={fan.night}
+              disabled={lost || off}
+              onPress={() => send({ type: 'night', on: !fan.night })}
+            />
+            <Chip
+              label="⚡ Turbo"
+              active={fan.turbo}
+              disabled={lost || off}
+              onPress={() => send({ type: 'turbo', on: !fan.turbo })}
+            />
           </View>
           {(fan.night || fan.turbo) && (
             <Text style={{ color: t.muted, fontSize: 13 }}>
@@ -150,40 +174,48 @@ export default function ControlScreen() {
           )}
         </Card>
 
-        <Card>
-          <SectionTitle
-            right={
-              <Switch
-                accessibilityLabel="Encender o apagar la luz LED"
-                value={fan.led}
-                disabled={lost || off}
-                onValueChange={(on) => send({ type: 'led', on })}
-                trackColor={{ true: t.accent, false: t.border }}
-              />
-            }
-          >
-            Luz LED
-          </SectionTitle>
-          <View style={[styles.swatches, { opacity: fan.led && !off ? 1 : 0.4 }]}>
-            {LED_PRESETS.map((c) => {
-              const selected = c.toUpperCase() === fan.color.toUpperCase();
-              return (
-                <Pressable
-                  key={c}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Color ${c}`}
-                  accessibilityState={{ selected }}
-                  disabled={lost || off || !fan.led}
-                  onPress={() => send({ type: 'color', color: c })}
-                  style={[
-                    styles.swatch,
-                    { backgroundColor: c, borderColor: selected ? t.text : t.border, borderWidth: selected ? 3 : 1 },
-                  ]}
+        {fan.features.light && (
+          <Card>
+            <SectionTitle
+              right={
+                <Switch
+                  accessibilityLabel="Encender o apagar la luz LED"
+                  value={fan.led}
+                  disabled={lost}
+                  onValueChange={(on) => send({ type: 'led', on })}
+                  trackColor={{ true: t.accent, false: t.border }}
                 />
-              );
-            })}
-          </View>
-        </Card>
+              }
+            >
+              {fan.features.color ? 'Luz LED' : 'Luz'}
+            </SectionTitle>
+            {fan.features.color && (
+              <View style={[styles.swatches, { opacity: fan.led ? 1 : 0.4 }]}>
+                {LED_PRESETS.map((c) => {
+                  const selected = c.toUpperCase() === fan.color.toUpperCase();
+                  return (
+                    <Pressable
+                      key={c}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Color ${c}`}
+                      accessibilityState={{ selected }}
+                      disabled={lost || !fan.led}
+                      onPress={() => send({ type: 'color', color: c })}
+                      style={[
+                        styles.swatch,
+                        {
+                          backgroundColor: c,
+                          borderColor: selected ? t.text : t.border,
+                          borderWidth: selected ? 3 : 1,
+                        },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
+            )}
+          </Card>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -197,7 +229,14 @@ const styles = StyleSheet.create({
   readings: { flexDirection: 'row', justifyContent: 'space-around', alignSelf: 'stretch' },
   reading: { alignItems: 'center', gap: 2 },
   big: { fontSize: 26, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  power: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 30, paddingHorizontal: 28, minHeight: 56 },
+  power: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 30,
+    paddingHorizontal: 28,
+    minHeight: 56,
+  },
   powerIcon: { fontSize: 22, fontWeight: '800' },
   powerText: { fontSize: 17, fontWeight: '800' },
   row: { flexDirection: 'row', gap: 16 },

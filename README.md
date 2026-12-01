@@ -19,7 +19,9 @@ App en React Native (Expo) para controlar el ventilador inteligente Venti marg p
 | `src/ble/bleTransport.native.ts` | Bluetooth real (`react-native-ble-plx`) |
 | `src/ble/demoTransport.ts` | Ventilador simulado |
 | `src/state/FanContext.tsx` | Estado global de la conexión y el ventilador |
-| `firmware/venti_marg_esp32/` | Código del ESP32 (Arduino IDE) |
+| `firmware/venti_marg_esp32/` | Código del ESP32 (Arduino IDE); el hardware se elige en `config.h` |
+| `firmware/capturar_codigos/` | Programa para leer los códigos del control remoto (versión B) |
+| `firmware/README.md` | Guía de armado: versión A (desde cero) y B (adaptar ventilador con control) |
 | `referencia/` | APK original (Flutter), solo como referencia |
 
 ## Cómo correrla
@@ -40,4 +42,4 @@ npx eas-cli@latest build --profile development --platform android
 ```
 
 ## Firmware ESP32
-Abre `firmware/venti_marg_esp32/venti_marg_esp32.ino` en Arduino IDE, elige la placa "ESP32 Dev Module", instala las librerías indicadas al inicio del archivo y ajusta los pines y el tipo de sensor/LED con los `#define`.
+Ver [firmware/README.md](firmware/README.md): piezas, conexiones y cómo subirlo para las dos versiones del ventilador.

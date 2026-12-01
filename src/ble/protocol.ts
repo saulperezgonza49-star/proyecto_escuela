@@ -17,10 +17,12 @@
  *   A26-32          rango del modo automático en °C (mínimo-máximo)
  *
  * Estado (texto ASCII, campos separados por ';'):
- *   t=27.4;h=55;p=1;m=A;s=2;c=FF6A00;l=1;n=0;x=0;a=26-32
+ *   t=27.4;h=55;p=1;m=A;s=2;c=FF6A00;l=1;n=0;x=0;a=26-32;f=lc
  *   t temperatura °C, h humedad % (-1 si el sensor no la da, p. ej. LM35),
  *   p encendido, m modo (A/M), s velocidad actual 0-3, c color, l LED,
- *   n noche, x turbo, a rango automático.
+ *   n noche, x turbo, a rango automático,
+ *   f lo que soporta el hardware: l = luz encendido/apagado, c = color
+ *     (ventilador adaptado con su control: f=l  ·  sin luz: f=  ·  si falta, se asume lc).
  */
 
 export const FAN_SERVICE_UUID = '7a1e0001-5b6c-4d2e-9f3a-56454e544d47';
@@ -42,6 +44,7 @@ export interface FanState {
   night: boolean;
   turbo: boolean;
   autoRange: [number, number];
+  features: { light: boolean; color: boolean };
 }
 
 export const DEFAULT_STATE: FanState = {
@@ -55,6 +58,7 @@ export const DEFAULT_STATE: FanState = {
   night: false,
   turbo: false,
   autoRange: [26, 32],
+  features: { light: true, color: true },
 };
 
 export type FanCommand =
@@ -140,6 +144,9 @@ export function parseState(text: string, prev: FanState = DEFAULT_STATE): FanSta
         if (Number.isFinite(min) && Number.isFinite(max) && min < max) next.autoRange = [min, max];
         break;
       }
+      case 'f':
+        next.features = { light: raw.includes('l'), color: raw.includes('c') };
+        break;
     }
   }
   return next;
@@ -157,6 +164,7 @@ export function encodeState(s: FanState): string {
     `n=${bit(s.night)}`,
     `x=${bit(s.turbo)}`,
     `a=${s.autoRange[0]}-${s.autoRange[1]}`,
+    `f=${s.features.light ? 'l' : ''}${s.features.color ? 'c' : ''}`,
   ].join(';');
 }
 
